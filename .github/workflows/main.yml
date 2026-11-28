@@ -17,7 +17,12 @@ jobs:
         env:
           ROOT_PASSWORD: ${{ secrets.ROOT_PASSWORD }}
         run: |
-          set -e
+          set -euo pipefail
+
+          if [ -z "$ROOT_PASSWORD" ]; then
+            echo "ERROR: ROOT_PASSWORD secret is empty"
+            exit 1
+          fi
 
           sudo apt-get update
           sudo apt-get install -y openssh-server
@@ -27,46 +32,63 @@ jobs:
 
           echo "root:${ROOT_PASSWORD}" | sudo chpasswd
 
-          sudo tee /etc/ssh/sshd_config.d/99-root-password.conf >/dev/null <<EOF
+          sudo tee /etc/ssh/sshd_config.d/99-root-password.conf >/dev/null <<'EOF'
           PermitRootLogin yes
           PasswordAuthentication yes
           KbdInteractiveAuthentication no
           UsePAM yes
+          PubkeyAuthentication yes
           EOF
 
           sudo sshd -t
+
           sudo systemctl enable ssh
           sudo systemctl restart ssh
+
+          echo "Checking SSH server..."
+          sudo systemctl status ssh --no-pager
+          sudo ss -lntp | grep ':22'
 
       - name: Start SSH-J reverse tunnel
         env:
           SSHJ_USER: ${{ secrets.SSHJ_USER }}
         run: |
-          set -e
+          set -euo pipefail
+
+          if [ -z "$SSHJ_USER" ]; then
+            echo "ERROR: SSHJ_USER secret is empty"
+            exit 1
+          fi
 
           HOST="gha-${GITHUB_RUN_ID}"
 
           mkdir -p ~/.ssh
-          ssh-keyscan ssh-j.com >> ~/.ssh/known_hosts 2>/dev/null
+          chmod 700 ~/.ssh
 
-          echo "===================================="
+          echo "Scanning ssh-j.com..."
+          ssh-keyscan -H ssh-j.com >> ~/.ssh/known_hosts 2>/dev/null
+
+          echo "======================================"
           echo "SSH SERVER READY"
-          echo "===================================="
+          echo "======================================"
           echo "OS: Ubuntu 26.04"
           echo "User: root"
           echo "Host: ${HOST}"
           echo "Jump host: ssh-j.com"
           echo "Lifetime: 6 hours"
-          echo "===================================="
+          echo "======================================"
 
-          echo "Connect:"
+          echo "Connect using:"
           echo "ssh -J ${SSHJ_USER}@ssh-j.com root@${HOST}"
 
-          ssh \
+          echo "Starting reverse tunnel..."
+
+          ssh -vvv \
             -o StrictHostKeyChecking=yes \
             -o ExitOnForwardFailure=yes \
             -o ServerAliveInterval=30 \
             -o ServerAliveCountMax=3 \
+            -o TCPKeepAlive=yes \
             -N \
             -R "${HOST}:22:127.0.0.1:22" \
             "${SSHJ_USER}@ssh-j.com"
