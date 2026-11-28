@@ -1,0 +1,72 @@
+
+name: GitHub Actions SSH Server
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ssh:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Configure root SSH password
+        env:
+          ROOT_PASSWORD: ${{ secrets.ROOT_PASSWORD }}
+        run: |
+          set -e
+
+          sudo apt-get update
+          sudo apt-get install -y openssh-server
+
+          sudo mkdir -p /run/sshd
+          sudo mkdir -p /etc/ssh/sshd_config.d
+
+          echo "root:${ROOT_PASSWORD}" | sudo chpasswd
+
+          sudo tee /etc/ssh/sshd_config.d/99-root-password.conf >/dev/null <<EOF
+          PermitRootLogin yes
+          PasswordAuthentication yes
+          KbdInteractiveAuthentication no
+          UsePAM yes
+          EOF
+
+          sudo sshd -t
+          sudo systemctl enable ssh
+          sudo systemctl restart ssh
+
+      - name: Start SSH-J reverse tunnel
+        env:
+          SSHJ_USER: ${{ secrets.SSHJ_USER }}
+        run: |
+          set -e
+
+          HOST="gha-${GITHUB_RUN_ID}"
+
+          mkdir -p ~/.ssh
+          ssh-keyscan ssh-j.com >> ~/.ssh/known_hosts 2>/dev/null
+
+          echo "===================================="
+          echo "SSH SERVER READY"
+          echo "===================================="
+          echo "OS: Ubuntu 26.04"
+          echo "User: root"
+          echo "Host: ${HOST}"
+          echo "Jump host: ssh-j.com"
+          echo "Lifetime: 6 hours"
+          echo "===================================="
+
+          echo "Connect:"
+          echo "ssh -J ${SSHJ_USER}@ssh-j.com root@${HOST}"
+
+          ssh \
+            -o StrictHostKeyChecking=yes \
+            -o ExitOnForwardFailure=yes \
+            -o ServerAliveInterval=30 \
+            -o ServerAliveCountMax=3 \
+            -N \
+            -R "${HOST}:22:127.0.0.1:22" \
+            "${SSHJ_USER}@ssh-j.com"
